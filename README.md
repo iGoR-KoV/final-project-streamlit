@@ -32,7 +32,7 @@ the prediction against the actual dataset values.
 - 📊 Prediction vs. actual value visualization
 
 ## 🎬 Live Demo
-🔗 **Base version (master):** [final-project-app.streamlit.app](https://final-project-app-iztfwqpfvzcytv7dyq9gsh.streamlit.app/)
+🔗 **Base version (master):** [final-project-app.streamlit.app](https://enhancements-g7izxtvdtcucmdiszxdq3n.streamlit.app/)
 
 🔗 **Enhanced version (enhancements):** _(add link after deploying the `enhancements` branch)_
 
