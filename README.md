@@ -32,3 +32,6 @@ training a model, serializing it, and deploying it via a web interface.
    ```bash
    git clone https://github.com/iGoR-Kov/final-project-streamlit.git
    cd final-project-streamlit
+   
+## 🎬 Live Demo
+🔗 **Try it live:** [final-project-streamlit.streamlit.app](https://final-project-app-iztfwqpfvzcytv7dyq9gsh.streamlit.app/)
