@@ -49,7 +49,7 @@ def create_streamlit_app():
 
         # 2. Display the prediction
         prediction_value = float(np.asarray(prediction).flatten()[0])
-        st.write(f"Prediction: {prediction_value}")
+        st.write(f"Prediction: {prediction_value:.2f}")
 
         # 3. Call visualize_difference to display the plot
         visualize_difference(input_feature, prediction)
@@ -119,6 +119,9 @@ def visualize_difference(input_feature: float, prediction: ArrayLike):
                  xytext=(input_feature + 0.1, mid_y))
 
     st.pyplot(fig)
+
+    # Free the figure's memory to avoid accumulation across reruns
+    plt.close(fig)
 
 
 # This is a helper function. No need to edit it
