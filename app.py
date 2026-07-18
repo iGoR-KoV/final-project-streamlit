@@ -1,4 +1,5 @@
 from __future__ import annotations
+import os
 import streamlit as st
 from joblib import load
 import numpy as np
@@ -6,140 +7,209 @@ from numpy.typing import ArrayLike
 import matplotlib.pyplot as plt
 
 
+# ---------------------------------------------------------------------------
+# Enhancement: cache model / dataset loading so it doesn't reload every rerun
+# ---------------------------------------------------------------------------
+@st.cache_resource
+def get_model(filename: str = "linear_regression_model.joblib"):
+    """Load and cache a serialized regression model."""
+    return load(filename)
+
+
+@st.cache_data
+def get_datasets():
+    """Load and cache the initial datasets (X, y)."""
+    X = load("X.joblib")
+    y = load("y.joblib")
+    return X, y
+
+
+def available_models() -> dict:
+    """
+    Discover which model files are available on disk.
+
+    Returns:
+        dict: Mapping of display name -> filename.
+    """
+    candidates = {
+        "Linear Regression": "linear_regression_model.joblib",
+        "Ridge": "model_Ridge.joblib",
+        "Lasso": "model_Lasso.joblib",
+        "Decision Tree": "model_DecisionTree.joblib",
+    }
+    return {name: fn for name, fn in candidates.items() if os.path.exists(fn)}
+
+
 def load_and_predict(X: ArrayLike, filename: str = "linear_regression_model.joblib") -> ArrayLike:
     """
-    Deserialize and load the regression model and use it to predict on user provided data.
-
-    This function takes a file name 'filename' that has a default value.
-    It uses Joblib 'load' to load the model using the provided file name.
-    When the model is loaded, call its `predict` method on provided data.
+    Deserialize the regression model and use it to predict on user provided data.
 
     Args:
         X (array-like): User provided data used for prediction.
-        filename (str): Name of the file that is used to store the model.
+        filename (str): Name of the file that stores the model.
 
     Returns:
-        np.ndarray: Predicted value.
+        np.ndarray: Predicted value(s).
     """
-    model = load(filename)
-    y = model.predict(X)
-    return y
+    model = get_model(filename)
+    return model.predict(X)
 
 
 def create_streamlit_app():
     """
-    Creates a Streamlit web application for making predictions with a simple regression model.
+    Creates a Streamlit web application for making predictions
+    with a simple regression model.
     """
-    # Streamlit app title
     st.title("Simple Regression model prediction")
 
-    # User input for new prediction using a slider
+    # --- Enhancement: graceful error handling if files are missing ---
+    models = available_models()
+    if not models:
+        st.error(
+            "No model file found. Please run `python model.py` first "
+            "to train and save the model."
+        )
+        return
+
+    if not (os.path.exists("X.joblib") and os.path.exists("y.joblib")):
+        st.error("Dataset files (X.joblib / y.joblib) are missing. Run `python model.py` first.")
+        return
+
+    # --- Enhancement: model selector in the sidebar ---
+    st.sidebar.header("⚙️ Settings")
+    model_name = st.sidebar.selectbox("Choose a model", list(models.keys()))
+    filename = models[model_name]
+    model = get_model(filename)
+
+    # --- Enhancement: show model info / metrics in the sidebar ---
+    X_data, y_data = get_datasets()
+    r2 = model.score(X_data, y_data)
+    st.sidebar.metric("R² on full dataset", f"{r2:.3f}")
+    if hasattr(model, "coef_"):
+        st.sidebar.write(f"**Coefficient:** {float(np.ravel(model.coef_)[0]):.2f}")
+    if hasattr(model, "intercept_"):
+        st.sidebar.write(f"**Intercept:** {float(model.intercept_):.2f}")
+
+    # Feature input slider
     input_feature = st.slider(
         "Input Feature for Prediction",
         min_value=-3.0,
         max_value=3.0,
         value=0.0,
-        step=0.01
+        step=0.01,
     )
 
-    # Button to make a prediction
+    # --- Enhancement: initialize prediction history in session state ---
+    if "history" not in st.session_state:
+        st.session_state.history = []
+
     if st.button("Predict value"):
-        # 1. Call load_and_predict (convert input to a matrix first)
-        prediction = load_and_predict([[input_feature]])
+        try:
+            prediction = load_and_predict([[input_feature]], filename)
+            prediction_value = float(np.asarray(prediction).flatten()[0])
 
-        # 2. Display the prediction
-        prediction_value = float(np.asarray(prediction).flatten()[0])
-        st.write(f"Prediction: {prediction_value:.2f}")
+            st.success(f"Prediction: {prediction_value:.2f}")
 
-        # 3. Call visualize_difference to display the plot
-        visualize_difference(input_feature, prediction)
+            # Save to history
+            st.session_state.history.append(
+                {
+                    "Model": model_name,
+                    "Feature": round(input_feature, 2),
+                    "Prediction": round(prediction_value, 2),
+                }
+            )
+
+            # Visualize
+            visualize_difference(input_feature, prediction, model)
+
+        except Exception as e:  # defensive: any unexpected failure
+            st.error(f"Something went wrong during prediction: {e}")
+
+    # --- Enhancement: show prediction history table ---
+    if st.session_state.history:
+        st.subheader("📜 Prediction history")
+        st.dataframe(st.session_state.history, use_container_width=True)
+        if st.button("Clear history"):
+            st.session_state.history = []
 
 
-def visualize_difference(input_feature: float, prediction: ArrayLike):
+def visualize_difference(input_feature: float, prediction: ArrayLike, model=None):
     """
-    Deserialize and load the initial datasets. Calculate the difference between actual data
-    in the 'y' dataset and the predicted value for a given 'input_feature'.
+    Load the initial datasets, find the actual target closest to the input feature,
+    compute the difference vs. the model prediction, and visualize everything.
 
-    Visualize the difference by plotting the entire 'X' & 'y' as a Scatter plot. Then add
-    a blue dot for the actual target, a red dot for the predicted target, a dashed line
-    connecting them, and annotate the difference.
+    Enhancements:
+        * draws the regression line
+        * cleaner annotation placement
+        * frees the figure memory afterwards
 
     Args:
-        input_feature (float): User provided data used for prediction.
+        input_feature (float): User provided feature value.
         prediction (array-like): Predicted value.
+        model: Optional trained model, used to draw the regression line.
     """
-    # Load the X and y datasets
-    X_filename = "X.joblib"
-    y_filename = "y.joblib"
+    X, y = get_datasets()
 
-    X = load(X_filename)
-    y = load(y_filename)
-
-    # Convert prediction to a single float value
     prediction_value = float(np.asarray(prediction).flatten()[0])
-
-    # Find the actual target value closest to the input feature
     actual_target = float(y[_index_of_closest(X, input_feature)])
-
-    # Calculate difference
     difference = actual_target - prediction_value
 
-    # Visualization
-    fig = plt.figure(figsize=(6, 4))
+    fig, ax = plt.subplots(figsize=(6, 4))
 
-    # Plot the entire dataset (X, y) as grey dots
-    plt.scatter(X, y, color='grey', label='Dataset')
+    # Dataset
+    ax.scatter(X, y, color="grey", alpha=0.7, label="Dataset")
 
-    # Plot the actual target value as a blue dot
-    plt.scatter(input_feature, actual_target, color='blue', label='Actual Target', zorder=5)
+    # --- Enhancement: regression / model line ---
+    if model is not None:
+        x_line = np.linspace(np.min(X), np.max(X), 200).reshape(-1, 1)
+        y_line = model.predict(x_line)
+        ax.plot(x_line, y_line, color="green", linewidth=2, label="Model Line")
 
-    # Plot the predicted target value as a red dot
-    plt.scatter(input_feature, prediction_value, color='red', label='Predicted Target', zorder=5)
+    # Actual & predicted points
+    ax.scatter(input_feature, actual_target, color="blue", label="Actual Target", zorder=5)
+    ax.scatter(input_feature, prediction_value, color="red", label="Predicted Target", zorder=5)
 
-    # Display a legend
-    plt.legend()
+    # Dashed difference line
+    ax.plot(
+        [input_feature, input_feature],
+        [actual_target, prediction_value],
+        "k--",
+    )
 
-    # Set the title and axis labels
-    plt.title('Prediction vs Actual Target')
-    plt.xlabel('Feature')
-    plt.ylabel('Target')
-
-    # Enable grid
-    plt.grid(True)
-
-    # Draw a dashed line between the actual and predicted values
-    plt.plot([input_feature, input_feature],
-             [actual_target, prediction_value],
-             'k--')
-
-    # Annotate the difference, positioned halfway between the points
+    # Annotate difference
     mid_y = (actual_target + prediction_value) / 2
-    plt.annotate(f'Difference = {difference:.2f}',
-                 xy=(input_feature, mid_y),
-                 xytext=(input_feature + 0.1, mid_y))
+    ax.annotate(
+        f"Difference = {difference:.2f}",
+        xy=(input_feature, mid_y),
+        xytext=(input_feature + 0.15, mid_y),
+        fontsize=9,
+    )
+
+    ax.set_title("Prediction vs Actual Target")
+    ax.set_xlabel("Feature")
+    ax.set_ylabel("Target")
+    ax.legend()
+    ax.grid(True)
 
     st.pyplot(fig)
-
-    # Free the figure's memory to avoid accumulation across reruns
-    plt.close(fig)
+    plt.close(fig)  # free memory
 
 
-# This is a helper function. No need to edit it
 def _index_of_closest(X: ArrayLike, k: float) -> int:
     """
     Returns the index of the element in `X` that is closest to the value `k`.
 
     Args:
         X (ArrayLike): An array-like object containing numerical data.
-        k (float): The target value to which the closest element in `X` is sought.
+        k (float): Target value.
 
     Returns:
-        int: The index of the element in `X` that is closest to the value `k`.
+        int: Index of the closest element.
     """
     X = np.asarray(X)
     idx = (np.abs(X - k)).argmin()
-    return idx
+    return int(idx)
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     create_streamlit_app()
